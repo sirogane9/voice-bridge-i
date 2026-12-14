@@ -164,10 +164,14 @@
   Live.prototype.setup=function(resume){
     var c=this.config,prompt=String(c.prompt||'').slice(0,14000);
     if(!resume&&this.recent.length)prompt+='\n【直前の会話。接続復旧の参考です】\n'+this.recent.slice(-8).join('\n').slice(-6000);
-    return {model:'models/'+c.model,generationConfig:{responseModalities:['AUDIO'],maxOutputTokens:2048,speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:c.voice||'Kore'}}}},
+    var setup={model:'models/'+c.model,generationConfig:{responseModalities:['AUDIO'],maxOutputTokens:2048,speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:c.voice||'Kore'}}}},
       systemInstruction:{parts:[{text:prompt}]},inputAudioTranscription:{},outputAudioTranscription:{},
       realtimeInputConfig:{automaticActivityDetection:{disabled:false,startOfSpeechSensitivity:'START_SENSITIVITY_LOW',endOfSpeechSensitivity:'END_SENSITIVITY_LOW',prefixPaddingMs:200,silenceDurationMs:clamp(c.silenceMs||2000,800,6000)},activityHandling:'START_OF_ACTIVITY_INTERRUPTS',turnCoverage:'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO'},
       sessionResumption:resume?{handle:this.resumeHandle}:{},contextWindowCompression:{slidingWindow:{}}};
+    if(c.model==='gemini-4-live'&&/^(LOW|MEDIUM|HIGH)$/.test(String(c.thinkingLevel||''))){
+      setup.generationConfig.thinkingConfig={thinkingLevel:c.thinkingLevel};
+    }
+    return setup;
   };
   Live.prototype.connect=async function(resume){
     if(!this.active)return;var self=this,epoch=this.epoch,seq=++this.socketEpoch;
@@ -178,6 +182,10 @@
       }
       if(!this.active||epoch!==this.epoch||seq!==this.socketEpoch)return;
       if(!this.credential||!/^auth_tokens\//.test(this.credential.token||''))throw Error('ライブ用の接続トークンを取得できませんでした。');
+      if(this.config.model==='gemini-4-live'&&/^(?:gemini-3\.8-live|gemini-3\.8-live-extended-thinking)$/.test(this.credential.model||'')){
+        this.config.model=this.credential.model;delete this.config.thinkingLevel;
+        this.resumeHandle='';resume=false;
+      }
       var ws=new WebSocket(WS_URL+encodeURIComponent(this.credential.token));this.socket=ws;this.resuming=!!resume;
       this.connectTimer=setTimeout(function(){if(self.socket===ws&&self.status!=='ready')self.disconnected(ws,1006,'接続が時間切れになりました。');},20000);
       ws.onopen=function(){if(!self.valid(ws,epoch,seq))return;ws.send(JSON.stringify({setup:self.setup(resume)}));};
@@ -540,7 +548,7 @@
     if(curRec){curRec._cancelled=true;resetRecorder();send({type:'vb-record-error',name:'taken',message:'another tab'});}
   };
   /* ---- v346: 見ながら話す（カメラ・画面共有）。アプリで送信した時だけ1枚撮って、アプリにだけ返す ---- */
-  var CAPS={look:1,live353:1,geo:('geolocation' in navigator)?1:0,wake:('wakeLock' in navigator)?1:0,screen:!!(navigator.mediaDevices&&navigator.mediaDevices.getDisplayMedia),camera:!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)};
+  var CAPS={look:1,live353:1,live659:1,geo:('geolocation' in navigator)?1:0,wake:('wakeLock' in navigator)?1:0,screen:!!(navigator.mediaDevices&&navigator.mediaDevices.getDisplayMedia),camera:!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)};
   var lk={stream:null,video:null,src:'',facing:'',timer:0,previewMax:320,clickReq:null,prevBusy:false,prevAt:0,miniT:0,icBad:0,generation:0,starting:false};
   /* アプリの画面にかぶらないよう、少したったら小さな赤い点にたたむ（押すと、もう一度ひらく） */
   function lkPillMiniLater(ms){clearTimeout(lk.miniT);lk.miniT=setTimeout(function(){if(lk.stream)document.getElementById('lookPill').classList.add('mini');},ms);}
@@ -705,7 +713,9 @@
     glrEnd('新しいライブを開始します。');resetRecorder();resetListener();
     if(!lk.stream){send({type:'vb-gl-event',sessionId:d.sessionId,event:{type:'stopped',message:'先にカメラの共有を開始してください。'}});return;}
     glr.id=String(d.sessionId||'').slice(0,100);glr.lastAlive=Date.now();glr.config=d.config||{};
-    if(glr.config.model!=='gemini-3.8-live'){glrEnd('対応していないライブモデルです。');return;}
+    if(['gemini-4-live','gemini-3.8-live','gemini-3.8-live-extended-thinking'].indexOf(glr.config.model)<0){
+      glrEnd('対応していないライブモデルです。');return;
+    }
     glr.config.prompt=String(glr.config.prompt||'').slice(0,14000);
     glrSend({type:'state',state:'preparing',message:'表示された「カメラとマイクで会話を始める」を押してください。'});
     document.getElementById('glRelayGate').classList.add('show');
